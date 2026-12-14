@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>因果推論 Causal Inference Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0c1a14;color:#e6f4ec;line-height:1.55}
+header{padding:28px 18px 10px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(26px,5vw,42px)}h1 span{color:#4ade80}.sub{color:#8fb8a2}
+main{max-width:1120px;margin:auto;padding:14px 18px 40px;display:grid;gap:16px}
+.card{background:#14291e;border:1px solid #26513a;border-radius:16px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+label{font-size:14px;color:#c9e8d5;display:block}input,select{width:100%;margin-top:5px;padding:9px;border-radius:9px;border:1px solid #35704f;background:#0c1a14;color:#fff}
+label.check{display:flex;gap:8px;align-items:center}label.check input{width:auto}
+button{background:#16a34a;color:#fff;border:0;border-radius:10px;padding:11px 16px;font-weight:700;cursor:pointer;margin:4px 6px 4px 0}button:hover{background:#15803d}button.alt{background:#1d3a2a;border:1px solid #35704f}
+canvas{width:100%;height:auto;background:#08130d;border-radius:12px;border:1px solid #26513a}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px;border-bottom:1px solid #26513a;text-align:right}th:first-child,td:first-child{text-align:left}
+.stat{font-size:24px;font-weight:800;color:#86efac}.muted{color:#8fb8a2;font-size:14px}.dag{font-family:ui-monospace,monospace;background:#08130d;border-radius:12px;padding:14px;overflow:auto;white-space:pre}
+footer{max-width:1120px;margin:auto;padding:0 18px 36px;color:#8fb8a2;font-size:13px}
+@media(max-width:640px){th,td{padding:6px 4px;font-size:12px}}
+</style></head><body>
+<header><h1>因果推論 <span>Causal Inference Lab</span></h1>
+<p class="sub">在干擾 DAG 模擬下，比較天真差異、傾向分數配對、IPW、結果迴歸（g-computation）與雙重穩健 AIPW 的偏差。教學模型，資料為模擬範例，真實 ATE 已知。</p></header>
+<main>
+<section class="card"><h2>資料生成 DAG（示意）</h2>
+<div class="dag">        X1（年齡，標準化）──┬──► A（治療）──► Y（結果）
+        X2（嚴重度）───────┤        ▲           ▲
+                            └────────┴───────────┘
+        干擾：X 同時影響 A 與 Y → 不調整會產生偏差
+        假設：無未測量干擾、正值性（0&lt;P(A=1|X)&lt;1）、一致性</div>
+<div class="grid" style="margin-top:14px">
+<label>樣本數 n<input id="n" type="number" min="100" max="5000" step="100" value="1000"></label>
+<label>真實 ATE τ<input id="tau" type="number" step="0.5" value="2"></label>
+<label>干擾強度（0–2）<input id="conf" type="number" min="0" max="2" step="0.1" value="1"></label>
+<label>結果模型<select id="outcome"><option value="linear">線性</option><option value="nonlinear" selected>非線性（含 X² 與交互）</option></select></label>
+<label>隨機種子<input id="seed" type="number" value="11"></label>
+<label class="check"><input id="missPS" type="checkbox"> 傾向模型漏掉 X2（模型誤設）</label>
+<label class="check"><input id="missOR" type="checkbox"> 結果模型漏掉 X2（模型誤設）</label>
+</div>
+<p><button id="run">生成並估計</button><button id="mc" class="alt">蒙地卡羅重複 60 次（偏差／RMSE）</button></p>
+<p class="muted">雙重穩健示範：只誤設其中一個模型時 AIPW 仍應接近真值；兩個都誤設時則失效。傾向模型為邏輯迴歸（牛頓法），結果模型為線性迴歸（正規方程）。</p></section>
+
+<section class="card"><h2>估計結果（單一樣本）</h2>
+<div style="overflow:auto"><table><thead><tr><th>方法</th><th>ATE 估計</th><th>偏差（估計−真值）</th><th>說明</th></tr></thead><tbody id="estBody"></tbody></table></div>
+<canvas id="forest" width="1000" height="340" style="margin-top:14px"></canvas>
+<div class="grid" id="summary" style="margin-top:12px"></div></section>
+
+<section class="card"><h2>傾向分數重疊（正值性檢查）</h2><canvas id="overlap" width="1000" height="380"></canvas>
+<p class="muted">藍：治療組；橘：對照組。兩分布重疊越少（干擾強度越大），IPW 權重越極端、配對越困難，估計越不穩定。</p></section>
+
+<section class="card"><h2 id="mcTitle">蒙地卡羅結果</h2><div id="mcOut"><p class="muted">尚未執行。按上方按鈕以不同種子重複生成資料，量化各方法的平均偏差與 RMSE。</p></div></section>
+
+<section class="card"><h2>方法筆記</h2>
+<p>配對：在 logit 傾向分數上做 1:1 最近鄰配對（caliper=0.2·SD），以配對差異平均估計 ATT 並近似 ATE。IPW（穩定化）：權重 w=A·p̄/e(X)+(1−A)·(1−p̄)/(1−e(X))，傾向分數截尾至 [0.02,0.98]。結果迴歸：配適 μ<sub>a</sub>(X)=E[Y|A=a,X] 後對全樣本平均 μ<sub>1</sub>−μ<sub>0</sub>。AIPW：μ<sub>1</sub>−μ<sub>0</sub> 再加 IPW 殘差修正，傾向或結果模型任一正確即一致（雙重穩健）。難點在兩個模型同時建模、且極端傾向分數會放大變異——真實研究還需面對未測量干擾，此模擬假設不存在。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，內容為因果推論教學模型與模擬範例，不構成醫療、政策或任何專業決策建議。資料皆於瀏覽器本機即時生成，不上傳、不蒐集個人資料。</footer>
+<script>
+"use strict";
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function randn(rng){var u=0,v=0;while(!u)u=rng();while(!v)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function sigmoid(z){return 1/(1+Math.exp(-z))}
+function dot(a,b){var s=0;for(var i=0;i<a.length;i++)s+=a[i]*b[i];return s}
+function solve(A,b){var n=b.length,M=A.map(function(r,i){return r.concat([b[i]])});
+  for(var c=0;c<n;c++){var piv=c;for(var r=c;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[piv][c]))piv=r;
+    var tmp=M[c];M[c]=M[piv];M[piv]=tmp;var dv=M[c][c];if(Math.abs(dv)<1e-12)continue;
+    for(var j=c;j<=n;j++)M[c][j]/=dv;
+    for(var r2=0;r2<n;r2++){if(r2===c)continue;var f=M[r2][c];for(var j2=c;j2<=n;j2++)M[r2][j2]-=f*M[c][j2]}}
+  return M.map(function(r){return r[n]})}
+
+function generateData(opts){
+  opts=opts||{};var n=opts.n||1000,tau=(opts.tau==null?2:opts.tau),conf=(opts.conf==null?1:opts.conf),
+      nonlinear=opts.nonlinear!==false;
+  var rng=mulberry32(opts.seed==null?11:opts.seed),data=[];
+  for(var i=0;i<n;i++){
+    var x1=randn(rng),x2=randn(rng);
+    var logit=-0.2+conf*(0.9*x1+0.8*x2);
+    var e=sigmoid(logit),a=rng()<e?1:0;
+    var base=1+1.5*x1+2*x2+(nonlinear?0.7*x1*x1+0.6*x1*x2:0);
+    var y=base+tau*a+randn(rng)*1.5;
+    data.push({x1:x1,x2:x2,a:a,y:y,trueE:e});
+  }
+  return{data:data,tau:tau};
+}
+function psFeatures(d,miss){return miss?[1,d.x1]:[1,d.x1,d.x2]}
+function orFeatures(d,a,miss,nonlinear){
+  var f=miss?[1,a,d.x1]:[1,a,d.x1,d.x2];
+  if(nonlinear){f.push(d.x1*d.x1);if(!miss)f.push(d.x1*d.x2)}
+  return f;
+}
+function fitLogistic(X,y){
+  var p=X[0].length,beta=new Array(p).fill(0);
+  for(var iter=0;iter<50;iter++){
+    var g=new Array(p).fill(0),H=[];for(var i=0;i<p;i++)H.push(new Array(p).fill(0));
+    X.forEach(function(xi,idx){var mu=sigmoid(dot(beta,xi)),w=Math.max(mu*(1-mu),1e-9);
+      for(var a=0;a<p;a++){g[a]+=(y[idx]-mu)*xi[a];for(var b=0;b<p;b++)H[a][b]+=w*xi[a]*xi[b]}});
+    for(var d=0;d<p;d++)H[d][d]+=1e-8;
+    var step=solve(H,g),mx=0;
+    for(var j=0;j<p;j++){beta[j]+=step[j];mx=Math.max(mx,Math.abs(step[j]))}
+    if(mx<1e-10)break;
+  }
+  return beta;
+}
+function fitLinear(X,y){
+  var p=X[0].length,XtX=[],Xty=new Array(p).fill(0);
+  for(var i=0;i<p;i++)XtX.push(new Array(p).fill(0));
+  X.forEach(function(xi,idx){for(var a=0;a<p;a++){Xty[a]+=xi[a]*y[idx];for(var b=0;b<p;b++)XtX[a][b]+=xi[a]*xi[b]}});
+  for(var d=0;d<p;d++)XtX[d][d]+=1e-8;
+  return solve(XtX,Xty);
+}
+function mean(arr){return arr.reduce(function(a,b){return a+b},0)/arr.length}
+
+function estimateAll(data,opts){
+  opts=opts||{};var missPS=!!opts.missPS,missOR=!!opts.missOR,nonlinear=opts.nonlinear!==false;
+  var n=data.length;
+  var treated=data.filter(function(d){return d.a}),control=data.filter(function(d){return !d.a});
+  var naive=mean(treated.map(function(d){return d.y}))-mean(control.map(function(d){return d.y}));
+  /* propensity */
+  var betaPS=fitLogistic(data.map(function(d){return psFeatures(d,missPS)}),data.map(function(d){return d.a}));
+  var ps=data.map(function(d){return sigmoid(dot(betaPS,psFeatures(d,missPS)))});
+  var psClip=ps.map(function(e){return Math.min(0.98,Math.max(0.02,e))});
+  var pBar=mean(data.map(function(d){return d.a}));
+  /* stabilized IPW (Hajek) */
+  var num1=0,den1=0,num0=0,den0=0,maxW=0;
+  data.forEach(function(d,i){
+    if(d.a){var w=pBar/psClip[i];num1+=w*d.y;den1+=w;maxW=Math.max(maxW,w)}
+    else{var w0=(1-pBar)/(1-psClip[i]);num0+=w0*d.y;den0+=w0;maxW=Math.max(maxW,w0)}
+  });
+  var ipw=num1/den1-num0/den0;
+  /* 1:1 NN matching on logit PS with caliper, ATT */
+  var logits=psClip.map(function(e){return Math.log(e/(1-e))});
+  var sdLogit=Math.sqrt(mean(logits.map(function(v){var m=mean(logits);return (v-m)*(v-m)})));
+  var caliper=0.2*sdLogit,used={},diffs=[];
+  var controlsSorted=data.map(function(d,i){return i}).filter(function(i){return !data[i].a})
+    .sort(function(a,b){return logits[a]-logits[b]});
+  var controlLogits=controlsSorted.map(function(i){return logits[i]});
+  data.forEach(function(d,i){if(!d.a)return;
+    /* binary search insertion point, then expand outward for nearest unused */
+    var lo=0,hi=controlLogits.length;
+    while(lo<hi){var mid=(lo+hi)>>1;if(controlLogits[mid]<logits[i])lo=mid+1;else hi=mid}
+    var L=lo-1,R=lo,best=-1,bestDist=Infinity;
+    while(L>=0||R<controlsSorted.length){
+      var dL=L>=0?Math.abs(logits[i]-controlLogits[L]):Infinity;
+      var dR=R<controlsSorted.length?Math.abs(logits[i]-controlLogits[R]):Infinity;
+      if(Math.min(dL,dR)>bestDist&&best>=0)break;
+      if(dL<=dR){if(!used[controlsSorted[L]]&&dL<bestDist){bestDist=dL;best=controlsSorted[L]}L--}
+      else{if(!used[controlsSorted[R]]&&dR<bestDist){bestDist=dR;best=controlsSorted[R]}R++}
+      if(best>=0&&Math.min(L>=0?Math.abs(logits[i]-controlLogits[L]):Infinity,R<controlsSorted.length?Math.abs(logits[i]-controlLogits[R]):Infinity)>bestDist)break;
+    }
+    if(best>=0&&bestDist<=caliper){used[best]=true;diffs.push(d.y-data[best].y)}});
+  var matching=diffs.length?mean(diffs):NaN;
+  /* outcome regression / g-computation */
+  var betaOR=fitLinear(data.map(function(d){return orFeatures(d,d.a,missOR,nonlinear)}),data.map(function(d){return d.y}));
+  var mu1=data.map(function(d){return dot(betaOR,orFeatures(d,1,missOR,nonlinear))});
+  var mu0=data.map(function(d){return dot(betaOR,orFeatures(d,0,missOR,nonlinear))});
+  var gcomp=mean(mu1.map(function(v,i){return v-mu0[i]}));
+  /* AIPW */
+  var aipwTerms=data.map(function(d,i){
+    return (mu1[i]-mu0[i]) + d.a*(d.y-mu1[i])/psClip[i] - (1-d.a)*(d.y-mu0[i])/(1-psClip[i]);
+  });
+  var aipw=mean(aipwTerms);
+  var aipwSe=Math.sqrt(mean(aipwTerms.map(function(v){return (v-aipw)*(v-aipw)}))/n);
+  return{naive:naive,matching:matching,ipw:ipw,gcomp:gcomp,aipw:aipw,aipwSe:aipwSe,
+    ps:ps,betaPS:betaPS,betaOR:betaOR,nTreated:treated.length,matchedPairs:diffs.length,maxWeight:maxW};
+}
+function runMonteCarlo(opts,reps){
+  reps=reps||60;var methods=["naive","matching","ipw","gcomp","aipw"];
+  var sums={},sq={};methods.forEach(function(m){sums[m]=0;sq[m]=0});
+  for(var r=0;r<reps;r++){
+    var gen=generateData(Object.assign({},opts,{seed:(opts.seed||11)+1000+r}));
+    var est=estimateAll(gen.data,opts);
+    methods.forEach(function(m){var bias=est[m]-gen.tau;sums[m]+=bias;sq[m]+=bias*bias});
+  }
+  var out={};methods.forEach(function(m){out[m]={bias:sums[m]/reps,rmse:Math.sqrt(sq[m]/reps)}});
+  return out;
+}
+
+var METHODS=[["naive","天真差異（未調整）","直接比較兩組平均，受干擾偏差"],
+["matching","傾向分數配對","1:1 最近鄰＋caliper，ATT 近似"],
+["ipw","IPW（穩定化）","逆機率加權，極端權重截尾"],
+["gcomp","結果迴歸 g-computation","μ₁(X)−μ₀(X) 全樣本平均"],
+["aipw","AIPW 雙重穩健","任一模型正確即一致"]];
+var state={};
+function fmt(v,d){return v==null||!isFinite(v)?"—":Number(v).toFixed(d==null?3:d)}
+function readOpts(){return{n:+document.getElementById("n").value,tau:+document.getElementById("tau").value,
+  conf:+document.getElementById("conf").value,seed:+document.getElementById("seed").value,
+  nonlinear:document.getElementById("outcome").value==="nonlinear",
+  missPS:document.getElementById("missPS").checked,missOR:document.getElementById("missOR").checked}}
+function run(){
+  var opts=readOpts(),gen=generateData(opts),est=estimateAll(gen.data,opts);
+  state={opts:opts,data:gen.data,tau:gen.tau,est:est};
+  document.getElementById("estBody").innerHTML=METHODS.map(function(m){
+    return "<tr><td>"+m[1]+"</td><td>"+fmt(est[m[0]])+"</td><td>"+fmt(est[m[0]]-gen.tau)+"</td><td style='text-align:left' class='muted'>"+m[2]+"</td></tr>"}).join("");
+  document.getElementById("summary").innerHTML=
+    [["真實 ATE τ",fmt(gen.tau,2)],["治療組人數",est.nTreated+" / "+opts.n],
+     ["配對成功對數",est.matchedPairs],["最大 IPW 權重",fmt(est.maxWeight,2)],
+     ["AIPW 標準誤（影響函數）",fmt(est.aipwSe)]]
+    .map(function(s){return '<div><div class="stat">'+s[1]+'</div><div class="muted">'+s[0]+'</div></div>'}).join("");
+  drawForest(est,gen.tau);drawOverlap(gen.data,est.ps);
+  return state;
+}
+function runMC(){
+  var opts=readOpts();opts.n=Math.min(opts.n,800);
+  var mc=runMonteCarlo(opts,60);state.mc=mc;
+  document.getElementById("mcOut").innerHTML=
+    '<p class="muted">每組 n='+opts.n+'，重複 60 次（種子遞增）。</p><div style="overflow:auto"><table><thead><tr><th>方法</th><th>平均偏差</th><th>RMSE</th></tr></thead><tbody>'+
+    METHODS.map(function(m){return "<tr><td>"+m[1]+"</td><td>"+fmt(mc[m[0]].bias)+"</td><td>"+fmt(mc[m[0]].rmse)+"</td></tr>"}).join("")+
+    "</tbody></table></div>";
+  return mc;
+}
+function drawForest(est,tau){
+  var cv=document.getElementById("forest");if(!cv||!cv.getContext)return;var ctx=cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,padL=250,padR=40;ctx.clearRect(0,0,W,H);
+  var vals=METHODS.map(function(m){return est[m[0]]}).filter(isFinite).concat([tau]);
+  var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals),span=(hi-lo)||1;lo-=span*0.25;hi+=span*0.25;
+  function X(v){return padL+(W-padL-padR)*(v-lo)/(hi-lo)}
+  ctx.strokeStyle="#f87171";ctx.setLineDash([6,4]);ctx.beginPath();ctx.moveTo(X(tau),10);ctx.lineTo(X(tau),H-34);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle="#f87171";ctx.font="13px system-ui";ctx.fillText("真實 τ="+fmt(tau,2),X(tau)+6,22);
+  METHODS.forEach(function(m,i){var y=48+i*56,v=est[m[0]];
+    ctx.fillStyle="#c9e8d5";ctx.fillText(m[1],12,y+4);
+    if(isFinite(v)){ctx.fillStyle=m[0]==="naive"?"#fbbf24":"#4ade80";
+      ctx.beginPath();ctx.arc(X(v),y,8,0,7);ctx.fill();
+      ctx.fillStyle="#e6f4ec";ctx.fillText(fmt(v,2),X(v)+14,y+4)}});
+  ctx.fillStyle="#8fb8a2";ctx.fillText(fmt(lo,1),padL,H-10);ctx.fillText(fmt(hi,1),W-60,H-10);
+}
+function drawOverlap(data,ps){
+  var cv=document.getElementById("overlap");if(!cv||!cv.getContext)return;var ctx=cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=48;ctx.clearRect(0,0,W,H);
+  var bins=25,ct=new Array(bins).fill(0),cc=new Array(bins).fill(0);
+  data.forEach(function(d,i){var b=Math.min(bins-1,Math.floor(ps[i]*bins));if(d.a)ct[b]++;else cc[b]++});
+  var maxC=Math.max.apply(null,ct.concat(cc))||1;
+  function X(v){return pad+(W-pad-14)*v}function Y(c){return 16+(H-70)*(1-c/maxC)}
+  var bw=(W-pad-14)/bins;
+  for(var b=0;b<bins;b++){
+    ctx.fillStyle="rgba(251,146,60,.55)";ctx.fillRect(X(b/bins),Y(cc[b]),bw-1,Y(0)-Y(cc[b]));
+    ctx.fillStyle="rgba(56,189,248,.55)";ctx.fillRect(X(b/bins),Y(ct[b]),bw-1,Y(0)-Y(ct[b]));
+  }
+  ctx.fillStyle="#8fb8a2";ctx.font="13px system-ui";
+  ctx.fillText("0",pad,H-18);ctx.fillText("傾向分數 e(X)",W/2-50,H-18);ctx.fillText("1",W-30,H-18);
+  ctx.fillStyle="#38bdf8";ctx.fillText("■ 治療組",pad,20);
+  ctx.fillStyle="#fb923c";ctx.fillText("■ 對照組",pad+90,20);
+}
+document.getElementById("run").addEventListener("click",run);
+document.getElementById("mc").addEventListener("click",runMC);
+run();
+window.__app={generateData:generateData,estimateAll:estimateAll,fitLogistic:fitLogistic,fitLinear:fitLinear,runMonteCarlo:runMonteCarlo,sigmoid:sigmoid,run:run,runMC:runMC,get state(){return state}};
+</script></body></html>
